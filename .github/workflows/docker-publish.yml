@@ -76,7 +76,7 @@ jobs:
       # QEMU lets one runner build images for other CPU architectures
       # (linux/arm64 for Apple Silicon and ARM servers).
       - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
+        uses: docker/setup-qemu-action@v4
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
