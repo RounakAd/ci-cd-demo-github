@@ -67,7 +67,7 @@ RUN JAR=$(find target -maxdepth 1 -name 'taskflow-api-*.jar' ! -name '*.original
 #  A JRE (not JDK) is enough to run the app and cannot compile code, which
 #  removes a whole class of "attacker uploads a .java file" scenarios.
 # -----------------------------------------------------------------------------
-FROM eclipse-temurin:17-jre-alpine AS runtime
+FROM eclipse-temurin:25-jre-alpine AS runtime
 
 # Metadata: these labels are what `docker inspect` and registries show.
 LABEL org.opencontainers.image.title="TaskFlow API" \
