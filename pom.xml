@@ -70,7 +70,7 @@
           Coverage tool. Bump deliberately: JaCoCo must understand the class file
           version produced by the compiler.
         -->
-        <jacoco.version>0.8.13</jacoco.version>
+        <jacoco.version>0.8.16</jacoco.version>
 
         <!--
           Coverage gate enforced by "mvn verify" (and therefore by CI).
