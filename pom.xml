@@ -58,9 +58,9 @@
     -->
     <properties>
         <!--
-          Java language level. 17 is the Spring Boot 3.x baseline (LTS) and is
-          also the JDK used by the Docker build/runtime images, so local and
-          container builds compile identical bytecode.
+          Java language level. 17 is the Spring Boot 4 baseline (LTS). The
+          compiler emits release-17 bytecode even when a newer JDK (CI, Docker)
+          runs the build, so every environment produces identical bytecode.
         -->
         <java.version>17</java.version>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
@@ -84,15 +84,23 @@
       ==========================================================================
       3. DEPENDENCIES
       ==========================================================================
-      Only four direct dependencies. A short list is a feature: fewer moving
-      parts, faster CI, smaller image.
+      Only a handful of direct dependencies. A short list is a feature: fewer
+      moving parts, faster CI, smaller image.
+
+      Spring Boot 4 split the old monolithic starters into modules, so the web
+      starter is now spring-boot-starter-webmvc, and each technology has its own
+      test starter (spring-boot-starter-webmvc-test below).
     -->
     <dependencies>
 
-        <!-- Spring MVC + embedded Tomcat + Jackson (JSON). The web layer. -->
+        <!--
+          Spring MVC + embedded Tomcat + Jackson 3 (JSON). The web layer.
+          Jackson 3 is the default in Boot 4 and uses the tools.jackson
+          packages; jackson-annotations keep the old com.fasterxml package.
+        -->
         <dependency>
             <groupId>org.springframework.boot</groupId>
-            <artifactId>spring-boot-starter-web</artifactId>
+            <artifactId>spring-boot-starter-webmvc</artifactId>
         </dependency>
 
         <!--
@@ -116,12 +124,48 @@
         </dependency>
 
         <!--
-          Test stack: JUnit 5, Mockito, AssertJ, JSONPath, MockMvc,
-          TestRestTemplate. Scope "test" means it never lands in the jar.
+          Core test stack: JUnit 5, Mockito, AssertJ, JSONPath. Scope "test"
+          means none of it lands in the production jar.
         -->
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+
+        <!--
+          Test slice support for Spring MVC: @WebMvcTest, MockMvc and
+          @AutoConfigureMockMvc. In Boot 4 these live in their own module
+          (package org.springframework.boot.webmvc.test.autoconfigure)
+          instead of the old spring-boot-test-autoconfigure jar.
+        -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-webmvc-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+
+        <!--
+          TestRestTemplate, used by the end-to-end test against a real HTTP
+          server. Boot 4 moved it out of spring-boot-test into this module
+          (package org.springframework.boot.resttestclient) and no longer
+          creates the bean automatically: the test adds
+          @AutoConfigureTestRestTemplate to get it injected.
+        -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-resttestclient</artifactId>
+            <scope>test</scope>
+        </dependency>
+
+        <!--
+          RestTemplateBuilder, which the TestRestTemplate auto-configuration
+          needs to build the client. Boot 4 split it into its own module, so it
+          is declared explicitly instead of arriving transitively.
+        -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-restclient</artifactId>
             <scope>test</scope>
         </dependency>
     </dependencies>

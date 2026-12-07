@@ -74,11 +74,12 @@ If you are in a hurry:
   - [5.3 The UI image and the reverse proxy](#53-the-ui-image-and-the-reverse-proxy)
   - [5.4 Build and run the images locally](#54-build-and-run-the-images-locally)
   - [5.5 Registries: GHCR and Docker Hub](#55-registries-ghcr-and-docker-hub)
-  - [5.6 Create the Docker Hub secrets, step by step](#56-create-the-docker-hub-secrets-step-by-step)
+  - [5.6 Docker Hub account and the two secrets](#56-docker-hub-account-and-the-two-secrets)
   - [5.7 Walkthrough of `docker-publish.yml`](#57-walkthrough-of-docker-publishyml)
   - [5.8 Pull and run the published image](#58-pull-and-run-the-published-image)
   - [5.9 Deploying to a server](#59-deploying-to-a-server)
   - [5.10 Image size and build time](#510-image-size-and-build-time)
+  - [5.11 Docker Hub: rotating and troubleshooting the secrets](#511-docker-hub-rotating-and-troubleshooting-the-secrets)
 - **[6. Extending the project](#6-extending-the-project)**
   - [6.1 Add a new endpoint](#61-add-a-new-endpoint)
   - [6.2 Swap the in-memory store for a real database](#62-swap-the-in-memory-store-for-a-real-database)
@@ -155,14 +156,15 @@ Two design decisions are worth noticing because they are what make the project t
 
 | Layer | Choice | Version | Why this one |
 | --- | --- | --- | --- |
-| Language | Java | 17 (LTS) | Spring Boot 3.x baseline; identical locally, in CI and in the container |
-| Framework | Spring Boot | 3.5.16 | Auto-configuration, embedded Tomcat, Actuator |
-| Build | Maven | 3.9 via wrapper | The wrapper means CI and developers use the same Maven version |
+| Language | Java | 17 (LTS) | Spring Boot 4 baseline; `release 17` bytecode even when a newer JDK runs the build |
+| Framework | Spring Boot | 4.2.0 | Modular starters, embedded Tomcat, Actuator |
+| JSON | Jackson 3 | via `spring-boot-starter-webmvc` | Boot 4 default (`tools.jackson` packages); dates are ISO-8601 strings |
+| Build | Maven | 3.10.2 via wrapper | The wrapper means CI and developers use the same Maven version |
 | Validation | Jakarta Bean Validation | via `spring-boot-starter-validation` | Declarative rules on request bodies and query parameters |
-| Tests | JUnit 5, Mockito, AssertJ, MockMvc | via `spring-boot-starter-test` | The standard Spring Boot test stack |
-| Coverage | JaCoCo | 0.8.13 | Generates the report **and** fails the build below the threshold |
+| Tests | JUnit 5, Mockito, AssertJ, MockMvc | via `spring-boot-starter-test` + `spring-boot-starter-webmvc-test` | Boot 4 splits each technology's test support into its own module |
+| Coverage | JaCoCo | 0.8.16 | Generates the report **and** fails the build below the threshold |
 | Frontend | Vanilla HTML/CSS/JS | none | No build step, so nginx can serve the folder as-is |
-| Container | Docker, multi-stage | - | ~180 MB runtime image, non-root user |
+| Container | Docker, multi-stage | - | ~190 MB runtime image (JRE 25 alpine), non-root user |
 | Reverse proxy | nginx | 1.27 alpine | Serves the UI and proxies `/api` to the backend |
 | CI/CD | GitHub Actions | - | Free for public repos, first-class Docker support |
 
@@ -605,7 +607,7 @@ Why it matters, in one sentence: *a test that only runs on your machine is a tes
 | **Job** | A group of steps that run on **one** runner. Jobs run in parallel unless you declare `needs:` |
 | **Step** | One command or one reusable action inside a job. Steps run in order and share the workspace |
 | **Runner** | The fresh virtual machine that executes a job. `ubuntu-latest` here |
-| **Action** | A reusable step published by GitHub or the community, e.g. `actions/checkout@v4` |
+| **Action** | A reusable step published by GitHub or the community, e.g. `actions/checkout@v7` |
 | **Artifact** | A file a job uploads so you can download it from the run page (coverage HTML, test reports, the jar) |
 | **Cache** | Saved directories between runs, keyed by a hash. Here: `~/.m2` and Docker layers |
 | **Secret** | An encrypted value stored in the repository settings, injected at runtime, never printed |
@@ -634,7 +636,7 @@ jobs:                # 4. WHAT does it do?
   build:             #    job id (used by `needs:`)
     runs-on: ubuntu-latest
     steps:           #    each step is a command or an action
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: echo "hello"
 ```
 
@@ -674,8 +676,8 @@ concurrency:
 
 | Step | Why it is there |
 | --- | --- |
-| `actions/checkout@v4` | Without it the runner has an empty directory |
-| `actions/setup-java@v4` with `cache: maven` | Installs JDK 17 and caches `~/.m2`; the cache key is derived from `pom.xml`, so dependencies download only when the POM changes |
+| `actions/checkout@v7` | Without it the runner has an empty directory |
+| `actions/setup-java@v6` with `cache: maven` | Installs JDK 17 and caches `~/.m2`; the cache key is derived from `pom.xml`, so dependencies download only when the POM changes |
 | `mvn -B -ntp verify` | **The core step.** Compile, test, coverage report, coverage gate. If any part fails, the job fails |
 | `coverage-summary.py` | Converts `jacoco.xml` into a table on the run summary page ([Section 4.5](#45-where-the-coverage-numbers-appear)) |
 | `upload-artifact` × 3 | Coverage HTML, test reports and the jar stay downloadable for 7–14 days |
@@ -955,7 +957,7 @@ Open [`Dockerfile`](Dockerfile). It has two stages.
 **Stage 1 — build.** A full JDK and Maven compile the code:
 
 ```dockerfile
-FROM maven:3.9-eclipse-temurin-17 AS build
+FROM maven:3.10.0-eclipse-temurin-27 AS build
 WORKDIR /workspace
 
 COPY pom.xml ./
@@ -966,6 +968,8 @@ COPY ui ./ui
 RUN mvn -B -ntp clean package -DskipTests
 ```
 
+The builder runs JDK 27, but `<release>17</release>` in `pom.xml` makes it emit Java 17 bytecode — the same bytecode a JDK 17 build produces. The runtime image below is a Java 25 JRE, which runs a Java 17 class file unchanged. Newer tooling, same target.
+
 Why copy `pom.xml` and download dependencies *before* copying the sources? Because Docker caches each layer by the checksum of its inputs. As long as `pom.xml` is unchanged, the dependency layer is reused even when every Java file changed. Editing one controller then rebuilds in ~15 seconds instead of ~6 minutes. This is the single most effective Docker optimisation for JVM projects.
 
 `-DskipTests` deserves a comment: the tests already ran in CI, and running them again inside the image build would double the pipeline time for no extra signal. If you prefer a self-verifying image, delete the flag.
@@ -973,7 +977,7 @@ Why copy `pom.xml` and download dependencies *before* copying the sources? Becau
 **Stage 2 — runtime.** A JRE-only image that contains nothing but the jar:
 
 ```dockerfile
-FROM eclipse-temurin:17-jre-alpine AS runtime
+FROM eclipse-temurin:25-jre-alpine AS runtime
 RUN addgroup -S app && adduser -S -G app app
 WORKDIR /app
 COPY --from=build --chown=app:app /workspace/app.jar /app/app.jar
@@ -990,7 +994,7 @@ Five decisions worth understanding:
 
 | Decision | Why |
 | --- | --- |
-| **Two stages** | The builder is ~600 MB; the runtime is ~180 MB. Only the jar crosses over |
+| **Two stages** | The builder is ~600 MB; the runtime is ~190 MB. Only the jar crosses over |
 | **JRE, not JDK** | The container has no compiler, which removes a class of attacks and saves ~200 MB |
 | **Non-root user** | A compromised process inside a root container has far more power. `USER app` costs one line |
 | **`HEALTHCHECK`** | `docker ps` shows `healthy`, compose can wait for it, and an orchestrator can restart a stuck container |
@@ -1045,51 +1049,133 @@ docker images | grep taskflow
 | | GHCR (`ghcr.io`) | Docker Hub (`docker.io`) |
 | --- | --- | --- |
 | Authentication | Built-in `GITHUB_TOKEN` | Username + access token |
-| Secrets needed | **none** | `DOCKERHUB_USERNAME`, `DOCKERHUB_TOKEN` |
+| Secrets needed | **none** | `DOCKER_USERNAME`, `DOCKER_PASSWORD` |
 | Image name | `ghcr.io/<owner>/<repo>-api` | `<dockerhub-user>/taskflow-api` |
 | Good for | Private repos, same-org deploys | Public distribution, `docker pull` anywhere |
 
 This project pushes to **both**, and the Docker Hub half is optional: if the secrets are missing, that login step is skipped and the GHCR push still succeeds. That means a fresh fork of this repository works immediately without configuring anything.
 
-### 5.6 Create the Docker Hub secrets, step by step
+### 5.6 Docker Hub account and the two secrets
 
-Never put a Docker Hub **password** in GitHub. Use an access token, which can be revoked and scoped.
+This is the part of the pipeline people most often get wrong, so it is written as a checklist. The publish workflow reads exactly **two** repository secrets:
 
-**Step 1 — create the token**
+| Secret | What it holds | Where the workflow uses it |
+| --- | --- | --- |
+| `DOCKER_USERNAME` | Your Docker Hub account name exactly as it appears on hub.docker.com (lowercase) | `docker login --username`, and the image namespace `docker.io/<username>/taskflow-api` |
+| `DOCKER_PASSWORD` | A Docker Hub **personal access token** with Read & Write permission | `docker login --password-stdin` |
 
-1. Sign in at <https://hub.docker.com>.
-2. Click your avatar → **Account settings** → **Personal access tokens** → **Generate new token**.
-3. Description: `github-actions-taskflow`. Permissions: **Read & Write**.
-4. Copy the token now — Docker Hub shows it once.
+Both must exist. If neither does, the Docker Hub half of the pipeline is skipped and the images still go to GHCR, so a fresh fork works without configuring anything. If only one exists, the workflow stops on its "Check Docker Hub secrets are a complete pair" step with a message naming the missing one, instead of failing later with a cryptic 401.
 
-**Step 2 — add the secrets to GitHub**
+#### Why `DOCKER_PASSWORD` must be a token, not your password
 
-UI: repository → **Settings** → **Secrets and variables** → **Actions** → **New repository secret**.
+| Reason | What it means in practice |
+| --- | --- |
+| Revocable | If the token leaks, revoke it and create another; your account password never changes |
+| Scoped | Read & Write is enough to push; the token cannot change account settings or billing |
+| 2FA-compatible | Docker Hub refuses password logins from non-interactive clients when 2FA is enabled |
+| Auditable | Docker Hub shows when each token was created and last used |
+
+GitHub masks secret values in logs as `***`, but a secret is only as safe as the places you paste it: never put the token in `pom.xml`, a Dockerfile, `application.yml`, a compose file or this README.
+
+#### Step 1 — confirm your username
+
+Sign in at <https://hub.docker.com>. Your username is in the top-right menu and in the URL of your profile. It is also the namespace of every image you push:
+
+```text
+docker.io/<DOCKER_USERNAME>/taskflow-api
+docker.io/<DOCKER_USERNAME>/taskflow-ui
+```
+
+Keep it lowercase. Docker image names may not contain uppercase letters, and a mismatch between the secret and the real account produces `denied: requested access to the resource is denied`.
+
+#### Step 2 — create the access token
+
+1. <https://hub.docker.com> → avatar → **Account settings**.
+2. **Security** → **Personal access tokens** → **Generate new token**.
+3. Description: `github-actions-taskflow`. That is what you will recognise in the token list later.
+4. Permissions: **Read & Write**. Read alone can pull but not push.
+5. **Generate**, then copy the token (`dckr_pat_...`) immediately. Docker Hub shows it once; if you lose it, delete it and create another.
+
+#### Step 3 — add the two repository secrets
+
+In GitHub: repository → **Settings** → **Secrets and variables** → **Actions** → **New repository secret**.
 
 | Name | Value |
 | --- | --- |
-| `DOCKERHUB_USERNAME` | your Docker Hub username (lowercase) |
-| `DOCKERHUB_TOKEN` | the token from step 1 |
+| `DOCKER_USERNAME` | your Docker Hub username |
+| `DOCKER_PASSWORD` | the `dckr_pat_...` token from step 2 |
 
-Or with the GitHub CLI:
+Or from a terminal with the [GitHub CLI](https://cli.github.com):
 
 ```bash
-gh secret set DOCKERHUB_USERNAME --body "your-dockerhub-username"
-gh secret set DOCKERHUB_TOKEN --body "dckr_pat_xxxxxxxxxxxxxxxxxxxxx"
-gh secret list                     # verify (values are never shown)
+gh secret set DOCKER_USERNAME --body "your-dockerhub-username"
+gh secret set DOCKER_PASSWORD --body "dckr_pat_xxxxxxxxxxxxxxxxxxxxx"
+gh secret list                  # names only - values are never displayed
 ```
 
-**Step 3 — confirm `GITHUB_TOKEN` needs nothing**
+To keep the token out of your shell history, read it from a file instead:
 
-The workflow uses `secrets.GITHUB_TOKEN`, which GitHub creates for every run and which expires when the run ends. It only needs the `packages: write` permission, already declared at the top of [`docker-publish.yml`](.github/workflows/docker-publish.yml):
-
-```yaml
-permissions:
-  contents: read
-  packages: write
+```bash
+gh secret set DOCKER_PASSWORD < ~/dockerhub-token.txt
 ```
 
-That is the whole security story: one long-lived token you control, one short-lived token GitHub manages, and no credentials anywhere in the repository.
+Three details cause most "but I added the secret" bugs:
+
+1. **Secrets are not variables.** A *variable* with the same name is plain text and is not read by `${{ secrets.* }}`. Use the **Secrets** tab.
+2. **Environment secrets are not repository secrets.** A secret stored on an environment (for example `production`) is only available to a job that declares `environment: production`. The publish jobs do not, so put these two at repository level.
+3. **Names are case-sensitive.** `docker_username` is not `DOCKER_USERNAME`.
+
+#### Step 4 — prove the credentials before trusting CI
+
+Run the same two commands the workflow runs, on your own machine. If this push works, the pipeline will work.
+
+```bash
+# 1. Log in. Paste the token when Docker asks for a password.
+docker login --username <your-dockerhub-username>
+
+# 2. Build and push the API image under your namespace.
+docker build -t <your-dockerhub-username>/taskflow-api:local .
+docker push <your-dockerhub-username>/taskflow-api:local
+```
+
+For scripts and CI logs, the non-interactive form is safer because the token never appears in the command line:
+
+```bash
+echo "$DOCKER_TOKEN" | docker login --username <your-dockerhub-username> --password-stdin
+```
+
+The first push creates the repository automatically on a personal account. Refresh <https://hub.docker.com/repositories> and you should see `taskflow-api` with the `local` tag. Remove the local tag afterwards if you do not want a stray tag in the list:
+
+```bash
+docker rmi <your-dockerhub-username>/taskflow-api:local
+```
+
+#### Step 5 — let the pipeline push
+
+Publishing runs when code lands on `main` or when you push a version tag:
+
+```bash
+git tag v1.0.0 && git push origin v1.0.0     # :1.0.0, :1.0, :latest
+```
+
+You can also start it by hand: **Actions** → **Publish Docker images** → **Run workflow**. Watch for these lines in the `publish` job:
+
+```text
+Docker Hub publishing enabled for user 'your-dockerhub-username'.
+Log in to Docker Hub                      (the step must not say "skipped")
+docker.io/your-dockerhub-username/taskflow-api:latest
+```
+
+If the "Log in to Docker Hub" step says *skipped*, the workflow did not see both secrets — see [5.11](#511-docker-hub-rotating-and-troubleshooting-the-secrets).
+
+Both images are pushed with the same tags to both registries:
+
+| Git event | Tags | Docker Hub example |
+| --- | --- | --- |
+| push to `main` | `main`, `sha-abc1234`, `latest` | `docker.io/<user>/taskflow-api:latest` |
+| tag `v1.2.3` | `1.2.3`, `1.2`, `latest` | `docker.io/<user>/taskflow-api:1.2.3` |
+
+Before the run is considered successful, the `verify-image` job also asks Docker Hub for the manifest of the exact sha tag (`docker buildx imagetools inspect`). That turns "the push step was green" into "the registry really serves this image".
 
 ### 5.7 Walkthrough of `docker-publish.yml`
 
@@ -1122,12 +1208,20 @@ strategy:
 
 ```yaml
 env:
-  DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+  DOCKER_USERNAME: ${{ secrets.DOCKER_USERNAME }}
+  DOCKER_PASSWORD: ${{ secrets.DOCKER_PASSWORD }}   # an access token
 
 - name: Log in to Docker Hub
-  if: env.DOCKERHUB_USERNAME != '' && env.DOCKERHUB_TOKEN != ''
-  uses: docker/login-action@v3
+  if: env.DOCKER_USERNAME != '' && env.DOCKER_PASSWORD != ''
+  uses: docker/login-action@v4
+  with:
+    username: ${{ env.DOCKER_USERNAME }}
+    password: ${{ env.DOCKER_PASSWORD }}
 ```
+
+Both halves are checked on purpose: a username without a token would make the step run and fail with a 401. A dedicated "Check Docker Hub secrets are a complete pair" step before the logins turns that into a one-line message naming the missing secret, and prints a notice when Docker Hub is simply not configured.
+
+The same two variables name the Docker Hub images, `${DOCKER_USERNAME}/taskflow-api` and `${DOCKER_USERNAME}/taskflow-ui`. When the secrets are absent the Docker Hub entry is an empty string, so the image list contains GHCR only and nothing tries to push anonymously.
 
 **Tags.** `docker/metadata-action` derives tags from the git ref, so you never write `if tag == ...` yourself:
 
@@ -1150,7 +1244,7 @@ with:
 
 `linux/arm64` is what makes the image run natively on Apple Silicon laptops and on ARM cloud instances. QEMU emulates the foreign architecture during the build; it is slower, which is exactly why the layer cache matters here.
 
-**Job `verify-image`.** It pulls the image that was *just published* and runs it. This catches the failure mode where an image builds but cannot start — a missing `ENTRYPOINT`, a port mismatch, a broken healthcheck. Publishing a broken image is worse than not publishing at all.
+**Job `verify-image`.** It pulls the image that was *just published* and runs it. When Docker Hub is configured it first asks Docker Hub for the manifest of the exact sha tag (`docker buildx imagetools inspect`), so a push that silently went nowhere still fails the pipeline. This catches the failure mode where an image builds but cannot start — a missing `ENTRYPOINT`, a port mismatch, a broken healthcheck. Publishing a broken image is worse than not publishing at all.
 
 **Job `deploy`.** Disabled unless you opt in with a repository **variable** (not a secret) named `ENABLE_DEPLOY=true`. It needs `SSH_HOST`, `SSH_USER` and `SSH_KEY` secrets. If you do not have a server, ignore it; the pipeline is complete without it.
 
@@ -1167,9 +1261,13 @@ docker run --rm -p 8080:8080 ghcr.io/<owner>/<repo>-api:latest
 ```
 
 ```bash
-# Docker Hub
+# Docker Hub (public repositories need no login to pull)
 docker pull <dockerhub-user>/taskflow-api:latest
 docker run --rm -p 8080:8080 <dockerhub-user>/taskflow-api:latest
+
+# The split UI image, wired to a backend on the host
+docker pull <dockerhub-user>/taskflow-ui:latest
+docker run --rm -p 8081:80 --add-host api:host-gateway <dockerhub-user>/taskflow-ui:latest
 ```
 
 > If `docker pull` from GHCR returns `denied`, the package is private. Either log in, or make it public: **Packages** → your package → **Package settings** → **Change visibility**.
@@ -1198,11 +1296,40 @@ Then set `ENABLE_DEPLOY=true` as a repository variable and the third job does ex
 
 | Image | Approximate size | Notes |
 | --- | --- | --- |
-| `taskflow-api` | ~190 MB | JRE 17 alpine + Spring Boot fat jar |
+| `taskflow-api` | ~190 MB | JRE 25 alpine + Spring Boot 4 fat jar |
 | `taskflow-api:slim` | ~185 MB | Same, without the UI files |
 | `taskflow-ui` | ~50 MB | nginx alpine + 60 KB of static files |
 
 If you need smaller: use `jlink` for a trimmed JRE, or build a native image with GraalVM (a much bigger change — and worth its own project).
+
+### 5.11 Docker Hub: rotating and troubleshooting the secrets
+
+Publishing to Docker Hub involves four moving parts — the account, the token, the secret names and the image namespace — and each one has its own error message.
+
+| Symptom in the log | Cause | Fix |
+| --- | --- | --- |
+| `unauthorized: incorrect username or password` | `DOCKER_PASSWORD` holds your account password (common when 2FA is on), or the token was deleted or expired | Create a new access token and update the secret ([5.6](#56-docker-hub-account-and-the-two-secrets)) |
+| `denied: requested access to the resource is denied` | The token has **Read** only, or `DOCKER_USERNAME` is not the account that owns the namespace | Regenerate the token with Read & Write; compare the secret with your profile name |
+| `invalid reference format` | The username contains uppercase letters or spaces | Use the lowercase account name |
+| The login step reports **skipped** | One or both secrets are missing, stored as a *variable*, or stored on an environment | Move them to **Secrets** at repository level, spelled exactly `DOCKER_USERNAME` and `DOCKER_PASSWORD` |
+| `toomanyrequests: You have reached your pull rate limit` | Anonymous pulls hit Docker Hub's per-IP limit | Pull while logged in; the workflow already authenticates |
+| Push succeeds but `imagetools inspect` fails | The image name in the workflow and the one being checked differ (typo or wrong namespace) | Compare the run summary with the repository name on Docker Hub |
+| `repository does not exist` when pulling | The repository is private and you are not logged in | `docker login`, or make the repository public in its Docker Hub settings |
+
+**Rotating the token** — do this on a schedule, and immediately if it leaks:
+
+1. Create a second token in Docker Hub with the same scope.
+2. Replace the secret: `gh secret set DOCKER_PASSWORD < new-token.txt`, or edit it in the UI.
+3. Re-run **Publish Docker images** and confirm the login step succeeds.
+4. Delete the old token in Docker Hub. Deleting it first would break the next run.
+
+Nothing in the repository changes during a rotation; that is the point of keeping credentials in secrets.
+
+**One token per repository.** If two projects share a token, revoking it for one breaks the other, and the audit list cannot tell you which workflow used it. Name tokens after the repository (`github-actions-taskflow`).
+
+**Read versus Write.** Pulling public images needs no token at all. Read-only tokens are for machines that only pull; this workflow needs Write because it pushes.
+
+**Rate limits.** Anonymous pulls are counted per IP address; authenticated pulls are counted per account with a much higher allowance. The `verify-image` job logs in before pulling, which is why CI does not suffer from shared-runner IP limits.
 
 ---
 
@@ -1278,7 +1405,9 @@ Copy `ci.yml`, change `name` and the triggers, and keep the same structure. Two 
 | --- | --- | --- |
 | `host not found in upstream "api"` | nginx started without an `api` host | Use compose, or `--add-host api:host-gateway` |
 | Container is `unhealthy` | The app is still booting, or `/actuator/health` is not exposed | `docker logs <name>`; wait for `start-period` |
-| `denied: requested access to the resource is denied` on push | Not logged in, or wrong token scope | Recreate the token with Read & Write; check the secret name |
+| `unauthorized: incorrect username or password` on push | `DOCKER_PASSWORD` holds the account password, not an access token | Create a token and update the secret — [5.6](#56-docker-hub-account-and-the-two-secrets) |
+| `denied: requested access to the resource is denied` on push | Not logged in, wrong token scope, or the username is not yours | Recreate the token with Read & Write; check `DOCKER_USERNAME` — [5.11](#511-docker-hub-rotating-and-troubleshooting-the-secrets) |
+| Docker Hub login step reports **skipped** | Secret missing, misspelled, or stored as a variable/environment secret | Check **Settings → Secrets and variables → Actions** |
 | `exec format error` | Image built for another CPU architecture | Build with `platforms: linux/amd64,linux/arm64` |
 | Rebuild takes 6 minutes every time | `pom.xml` changed, or the cache was lost | Confirm the dependency layer is cached; on CI check `cache-from` |
 | `no main manifest attribute` | Running `*-1.0.0.jar.original` | Run the jar without `.original` |

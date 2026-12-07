@@ -20,8 +20,10 @@
 # -----------------------------------------------------------------------------
 #  STAGE 1 - BUILD
 # -----------------------------------------------------------------------------
-#  maven:3.9-eclipse-temurin-17 already contains Maven 3.9 and JDK 17, which
-#  matches <java.version>17</java.version> in pom.xml.
+#  maven:3.10.0-eclipse-temurin-27 ships Maven 3.10 and JDK 27, so no separate
+#  Maven install is needed. The project still targets Java 17 (see
+#  <java.version> and <release> in pom.xml), so the bytecode is the same as a
+#  JDK 17 build; a newer JDK only changes the compiler that produces it.
 # -----------------------------------------------------------------------------
 FROM maven:3.10.0-eclipse-temurin-27 AS build
 
@@ -63,9 +65,10 @@ RUN JAR=$(find target -maxdepth 1 -name 'taskflow-api-*.jar' ! -name '*.original
 # -----------------------------------------------------------------------------
 #  STAGE 2 - RUNTIME
 # -----------------------------------------------------------------------------
-#  eclipse-temurin:17-jre-alpine = JRE 17 only, on Alpine (~180 MB).
+#  eclipse-temurin:25-jre-alpine = JRE 25 (LTS) only, on Alpine (~190 MB).
 #  A JRE (not JDK) is enough to run the app and cannot compile code, which
 #  removes a whole class of "attacker uploads a .java file" scenarios.
+#  A Java 17 class file runs unchanged on this JRE.
 # -----------------------------------------------------------------------------
 FROM eclipse-temurin:25-jre-alpine AS runtime
 

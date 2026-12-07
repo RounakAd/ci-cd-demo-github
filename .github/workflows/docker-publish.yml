@@ -12,10 +12,26 @@
 #     GHCR (ghcr.io)         - authenticated with the built-in GITHUB_TOKEN,
 #                              so NO secret has to be configured for it.
 #     Docker Hub (docker.io) - needs two repository secrets:
-#                                DOCKERHUB_USERNAME
-#                                DOCKERHUB_TOKEN     (an access token, not the password)
+#                                DOCKER_USERNAME     your Docker Hub account name
+#                                DOCKER_PASSWORD     a Docker Hub *access token*
+#                                                    (not your login password)
 #                              If they are missing, that half is skipped
-#                              automatically instead of failing the pipeline.
+#                              automatically instead of failing the pipeline, so
+#                              a fresh fork works before you configure anything.
+#
+#  Where the images land:
+#     ghcr.io/<owner>/<repo>-api            docker.io/<DOCKER_USERNAME>/taskflow-api
+#     ghcr.io/<owner>/<repo>-ui             docker.io/<DOCKER_USERNAME>/taskflow-ui
+#
+#  Create the token at https://hub.docker.com -> Account settings ->
+#  Personal access tokens (Read & Write), then add both secrets under
+#  Settings -> Secrets and variables -> Actions. README section 5.6 walks
+#  through it click by click.
+#
+#  Why an access token and not the password?
+#     * it can be revoked without changing your Docker Hub password;
+#     * it can be scoped to Read & Write instead of full account access;
+#     * Docker Hub rejects password logins from CI when 2FA is enabled.
 #
 #  Deployment (optional, last job):
 #     Needs the variables/secrets SSH_HOST, SSH_USER, SSH_KEY and
@@ -41,8 +57,16 @@ permissions:
 env:
   REGISTRY: ghcr.io
   IMAGE_PREFIX: ${{ github.repository }}   # e.g. soumili/taskflow-api -> lower-cased below
-  DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
-  DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+  #
+  # The two Docker Hub secrets, exposed as environment variables so that they
+  # can be used in `if:` conditions and shell steps. Secrets cannot be read in a
+  # step-level `if:` directly (the `secrets` context is not available there),
+  # which is the single most common reason a conditional login "never runs".
+  #
+  # An unset secret resolves to an empty string, which is what the checks below
+  # look for. Values are masked in the logs as `***`.
+  DOCKER_USERNAME: ${{ secrets.DOCKER_USERNAME }}
+  DOCKER_PASSWORD: ${{ secrets.DOCKER_PASSWORD }}
 
 jobs:
 
@@ -93,17 +117,44 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       # -----------------------------------------------------------------------
-      #  Log in to Docker Hub, but only when the secrets exist.
-      #  `env` is used in the if-condition because the `secrets` context is not
-      #  available inside `if:` at step level.
+      #  Fail early with a readable message when only half of the pair exists.
+      #  Without this, the push below would try to authenticate anonymously and
+      #  fail with the cryptic "unauthorized: incorrect username or password".
+      # -----------------------------------------------------------------------
+      - name: Check Docker Hub secrets are a complete pair
+        run: |
+          if [ -n "$DOCKER_USERNAME" ] && [ -z "$DOCKER_PASSWORD" ]; then
+            echo "::error::DOCKER_USERNAME is set but DOCKER_PASSWORD is missing. Add the access token as the DOCKER_PASSWORD secret."
+            exit 1
+          fi
+          if [ -z "$DOCKER_USERNAME" ] && [ -n "$DOCKER_PASSWORD" ]; then
+            echo "::error::DOCKER_PASSWORD is set but DOCKER_USERNAME is missing. Add your Docker Hub username as the DOCKER_USERNAME secret."
+            exit 1
+          fi
+          if [ -z "$DOCKER_USERNAME" ]; then
+            echo "::notice::Docker Hub secrets not configured - publishing to GHCR only."
+          else
+            echo "Docker Hub publishing enabled for user '$DOCKER_USERNAME'."
+          fi
+
+      # -----------------------------------------------------------------------
+      #  Log in to Docker Hub, but only when BOTH secrets exist.
+      #
+      #  `password` is the access token. docker/login-action runs
+      #  `docker login --password-stdin`, so the token never appears in the
+      #  command line, in `docker history` or in a process listing.
+      #
+      #  The condition uses `env` because the `secrets` context is not available
+      #  inside `if:` at step level. Both halves are checked: a username without
+      #  a token would otherwise produce an anonymous push and a 401.
       # -----------------------------------------------------------------------
       - name: Log in to Docker Hub
-        if: env.DOCKERHUB_USERNAME != '' && env.DOCKERHUB_TOKEN != ''
+        if: env.DOCKER_USERNAME != '' && env.DOCKER_PASSWORD != ''
         uses: docker/login-action@v4
         with:
           registry: docker.io
-          username: ${{ env.DOCKERHUB_USERNAME }}
-          password: ${{ env.DOCKERHUB_TOKEN }}
+          username: ${{ env.DOCKER_USERNAME }}
+          password: ${{ env.DOCKER_PASSWORD }}
 
       # -----------------------------------------------------------------------
       #  Compute tags and labels from the git ref:
@@ -116,9 +167,15 @@ jobs:
         id: meta
         uses: docker/metadata-action@v5
         with:
+          # One image name per registry. metadata-action applies every tag
+          # below to every name, so :main / :sha-abc1234 / :latest are pushed to
+          # GHCR *and* Docker Hub in the same build.
+          #
+          # The Docker Hub entry disappears (empty string) when the secrets are
+          # absent, which is why the GHCR-only case still works out of the box.
           images: |
             ${{ env.REGISTRY }}/${{ env.IMAGE_PREFIX }}-${{ matrix.image.name }}
-            ${{ env.DOCKERHUB_USERNAME != '' && format('{0}/taskflow-{1}', env.DOCKERHUB_USERNAME, matrix.image.name) || '' }}
+            ${{ env.DOCKER_USERNAME != '' && env.DOCKER_PASSWORD != '' && format('{0}/taskflow-{1}', env.DOCKER_USERNAME, matrix.image.name) || '' }}
           tags: |
             type=ref,event=branch
             type=semver,pattern={{version}}
@@ -193,6 +250,27 @@ jobs:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+
+      # -----------------------------------------------------------------------
+      #  Confirm the Docker Hub push really landed.
+      #
+      #  A green `build and push` step only means the registry accepted the
+      #  upload; it does not prove the tag is visible to a `docker pull`. This
+      #  asks Docker Hub for the manifest of the exact sha tag and fails if the
+      #  repository or tag is missing (wrong username, no permission, push not
+      #  attempted because the login was skipped).
+      #
+      #  `imagetools inspect` reads the manifest only - nothing is downloaded.
+      # -----------------------------------------------------------------------
+      - name: Confirm the API image is on Docker Hub
+        if: env.DOCKER_USERNAME != '' && env.DOCKER_PASSWORD != ''
+        run: |
+          set -euo pipefail
+          echo "$DOCKER_PASSWORD" | docker login docker.io \
+            --username "$DOCKER_USERNAME" --password-stdin
+          REF="docker.io/${DOCKER_USERNAME}/taskflow-api:sha-${GITHUB_SHA::7}"
+          docker buildx imagetools inspect "$REF" > /dev/null
+          echo "Docker Hub serves $REF"
 
       - name: Run the image and call the API
         run: |

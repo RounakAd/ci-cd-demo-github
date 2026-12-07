@@ -43,12 +43,14 @@ spring:
           no-cache: true
 
   jackson:
-    # Serialise java.time types as ISO-8601 strings ("2026-12-07T10:15:30Z")
-    # instead of numeric timestamps — far easier to read and to consume in JS.
-    serialization:
-      write-dates-as-timestamps: false
-      # Omit nulls (e.g. an absent description) to keep responses small.
-      write-null-map-values: false
+    # Java 8 date/time types are written as ISO-8601 strings
+    # ("2026-12-07T10:15:30Z") instead of numeric timestamps — far easier to
+    # read and to consume in JavaScript.
+    #
+    # This used to need `serialization.write-dates-as-timestamps: false`.
+    # Spring Boot 4 uses Jackson 3, where dates are ISO-8601 by default and the
+    # old SerializationFeature no longer exists (it moved to DateTimeFeature),
+    # so setting it now fails at startup with a binding error.
     deserialization:
       # Fail on unknown JSON properties: a typo like "titel" must not be silently ignored.
       fail-on-unknown-properties: true
