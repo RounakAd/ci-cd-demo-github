@@ -99,7 +99,7 @@ jobs:
       # -----------------------------------------------------------------------
       - name: Upload coverage report (HTML + XML)
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: jacoco-report
           path: |
@@ -108,14 +108,14 @@ jobs:
 
       - name: Upload test reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: surefire-reports
           path: target/surefire-reports/
           retention-days: 14
 
       - name: Upload application jar
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: taskflow-api-jar
           path: target/taskflow-api-*.jar
