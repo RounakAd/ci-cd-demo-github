@@ -71,7 +71,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       # QEMU lets one runner build images for other CPU architectures
       # (linux/arm64 for Apple Silicon and ARM servers).
