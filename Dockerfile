@@ -23,7 +23,7 @@
 #  maven:3.9-eclipse-temurin-17 already contains Maven 3.9 and JDK 17, which
 #  matches <java.version>17</java.version> in pom.xml.
 # -----------------------------------------------------------------------------
-FROM maven:3.9-eclipse-temurin-17 AS build
+FROM maven:3.10.0-eclipse-temurin-27 AS build
 
 WORKDIR /workspace
 
