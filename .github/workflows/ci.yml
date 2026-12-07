@@ -63,7 +63,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       # Installs JDK 17 (Temurin) and configures Maven's local repository cache.
       # The cache key is derived from pom.xml, so dependencies are re-downloaded
@@ -198,7 +198,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       # Buildx is the modern builder: it supports caching, multi-arch and
       # inline cache metadata, none of which the legacy builder can do.
