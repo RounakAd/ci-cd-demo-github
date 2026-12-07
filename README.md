@@ -1208,7 +1208,7 @@ Both images reach both registries with the same tags:
 
 If the login step says **skipped**, the workflow saw an empty value — see [5.12](#512-docker-hub-rotating-and-troubleshooting-the-secrets).
 
-#### Four reasons a secret "does not work"
+#### Five reasons a secret "does not work"
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
@@ -1216,6 +1216,7 @@ If the login step says **skipped**, the workflow saw an empty value — see [5.1
 | Login skipped although the secret is listed | You are on a fork or a copy: secrets are per repository and are never duplicated with it | Add them again in the repository that actually runs the workflow |
 | `unauthorized: incorrect username or password` | The token was pasted with a trailing newline or space, or it was revoked | Update the secret; create a new token if needed |
 | `denied: requested access to the resource is denied` | Token scope is Read-only, or `DOCKER_USERNAME` is not the account that owns the token | Recreate the token with **Read & Write**; fix the username |
+| `malformed HTTP Authorization header` | The stored value is not a plain string: a trailing newline from a paste or from `gh secret set NAME < file`, a stray space, or the quotes around it | Re-save both secrets by hand. The workflow trims whitespace and quotes before login, so a run started after this fix succeeds, but the stored value should still be corrected |
 
 Two more things worth knowing:
 
@@ -1265,6 +1266,8 @@ env:
 ```
 
 Both halves are checked on purpose: a username without a token would make the step run and fail with a 401. A dedicated "Check Docker Hub secrets are a complete pair" step before the logins turns that into a one-line message naming the missing secret, and prints a notice when Docker Hub is simply not configured.
+
+Between those two steps sits **Normalise Docker Hub credentials**. A secret is stored byte for byte, so a trailing newline from a paste — or quotes copied along with the token — ends up inside the value Docker uses to build `Authorization: Basic base64(user:pass)`, and Docker Hub rejects that header as `malformed HTTP Authorization header`. The step strips whitespace and quotes, warns when it had to, re-masks the token, and exposes the clean values as step outputs; the login and the Docker Hub image name both use those instead of the raw secrets.
 
 The same two variables name the Docker Hub images, `${DOCKER_USERNAME}/taskflow-api` and `${DOCKER_USERNAME}/taskflow-ui`. When the secrets are absent the Docker Hub entry is an empty string, so the image list contains GHCR only and nothing tries to push anonymously.
 
@@ -1354,6 +1357,7 @@ Publishing to Docker Hub involves four moving parts — the account, the token, 
 | Symptom in the log | Cause | Fix |
 | --- | --- | --- |
 | `unauthorized: incorrect username or password` | `DOCKER_PASSWORD` holds your account password (common when 2FA is on), or the token was deleted or expired | Create a new access token and update the secret ([5.6](#56-docker-hub-account-and-access-token)) |
+| `malformed HTTP Authorization header` | The secret carries a trailing newline, a space or wrapping quotes, so Docker builds an auth header Docker Hub cannot parse | Re-save it without whitespace — the workflow also trims it, see [5.7](#57-add-the-two-secrets-to-github-click-by-click) |
 | `denied: requested access to the resource is denied` | The token has **Read** only, or `DOCKER_USERNAME` is not the account that owns the namespace | Regenerate the token with Read & Write; compare the secret with your profile name |
 | `invalid reference format` | The username contains uppercase letters or spaces | Use the lowercase account name |
 | The login step reports **skipped** | One or both secrets are missing, stored as a *variable*, or stored on an environment | Move them to **Secrets** at repository level, spelled exactly `DOCKER_USERNAME` and `DOCKER_PASSWORD` |
