@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<!--
+  ============================================================================
+  TaskFlow UI - single page application (no framework, no build step)
+  ============================================================================
+  Why plain HTML/CSS/JS?
+    * the same folder is served by Spring Boot (from the jar) AND by nginx
+      (docker/ui/Dockerfile), so it must not require a compile step;
+    * no node_modules means the Docker build stays small and CI stays fast;
+    * it is readable: you can see exactly which REST endpoint each button calls.
+
+  Files:
+    css/styles.css   -> all styling (CSS custom properties at the top)
+    js/config.js     -> the ONE place to change the API base URL
+    js/api.js        -> thin fetch() wrapper around /api/v1
+    js/app.js        -> state, rendering and event handling
+
+  The page talks to:
+    GET    /api/v1/tasks?status=&priority=&q=&page=&size=
+    POST   /api/v1/tasks
+    PUT    /api/v1/tasks/{id}
+    PATCH  /api/v1/tasks/{id}/status
+    DELETE /api/v1/tasks/{id}
+    GET    /api/v1/tasks/stats
+    GET    /api/v1/meta
+  ============================================================================
+-->
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="description" content="TaskFlow - a clean task board backed by a Spring Boot REST API">
+    <title>TaskFlow · Task board</title>
+    <link rel="stylesheet" href="css/styles.css">
+    <!-- Inline SVG favicon: avoids an extra request and a 404 in the console -->
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' rx='24' fill='%234f46e5'/><path d='M28 52l14 14 30-30' stroke='white' stroke-width='10' fill='none' stroke-linecap='round' stroke-linejoin='round'/></svg>">
+</head>
+<body>
+
+<div class="app">
+
+    <!-- ================= Header ================= -->
+    <header class="topbar">
+        <div class="brand">
+            <div class="brand-mark" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor"
+                     stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M4 12l5 5L20 6"/>
+                </svg>
+            </div>
+            <div class="brand-text">
+                <h1>TaskFlow</h1>
+                <p>Spring Boot REST API · live demo</p>
+            </div>
+        </div>
+
+        <div class="topbar-meta">
+            <!-- Filled in by app.js: green when /actuator/health is UP -->
+            <span class="pill" id="api-status" data-state="pending">
+                <span class="dot"></span><span id="api-status-text">Connecting…</span>
+            </span>
+            <span class="pill ghost" id="app-version">v—</span>
+        </div>
+    </header>
+
+    <!-- ================= KPI row (from GET /api/v1/tasks/stats) ================= -->
+    <section class="kpis" aria-label="Task statistics">
+        <article class="kpi">
+            <span class="kpi-label">Total</span>
+            <strong class="kpi-value" id="kpi-total">–</strong>
+            <span class="kpi-foot" id="kpi-completion">–</span>
+        </article>
+        <article class="kpi">
+            <span class="kpi-label">To do</span>
+            <strong class="kpi-value" id="kpi-todo">–</strong>
+            <span class="kpi-foot">not started</span>
+        </article>
+        <article class="kpi">
+            <span class="kpi-label">In progress</span>
+            <strong class="kpi-value" id="kpi-progress">–</strong>
+            <span class="kpi-foot">being worked on</span>
+        </article>
+        <article class="kpi">
+            <span class="kpi-label">Done</span>
+            <strong class="kpi-value" id="kpi-done">–</strong>
+            <span class="kpi-foot">completed</span>
+        </article>
+        <article class="kpi kpi-warn">
+            <span class="kpi-label">Overdue</span>
+            <strong class="kpi-value" id="kpi-overdue">–</strong>
+            <span class="kpi-foot">past deadline</span>
+        </article>
+    </section>
+
+    <!-- ================= Main layout ================= -->
+    <main class="layout">
+
+        <!-- ---------- Create form (POST /api/v1/tasks) ---------- -->
+        <aside class="panel form-panel">
+            <div class="panel-head">
+                <h2>New task</h2>
+                <span class="hint">POST /api/v1/tasks</span>
+            </div>
+
+            <form id="task-form" novalidate>
+                <label class="field">
+                    <span>Title <em>*</em></span>
+                    <input id="input-title" name="title" type="text" maxlength="120" required
+                           placeholder="e.g. Ship the CI pipeline" autocomplete="off">
+                </label>
+
+                <label class="field">
+                    <span>Description</span>
+                    <textarea id="input-description" name="description" rows="3" maxlength="1000"
+                              placeholder="Optional details…"></textarea>
+                </label>
+
+                <div class="field-row">
+                    <label class="field">
+                        <span>Priority</span>
+                        <select id="input-priority" name="priority">
+                            <option value="LOW">Low</option>
+                            <option value="MEDIUM" selected>Medium</option>
+                            <option value="HIGH">High</option>
+                            <option value="CRITICAL">Critical</option>
+                        </select>
+                    </label>
+
+                    <label class="field">
+                        <span>Due date</span>
+                        <input id="input-dueDate" name="dueDate" type="date">
+                    </label>
+                </div>
+
+                <label class="field">
+                    <span>Assignee</span>
+                    <input id="input-assignee" name="assignee" type="text" maxlength="80"
+                           placeholder="Who owns it?" autocomplete="off">
+                </label>
+
+                <button class="btn primary block" type="submit" id="submit-btn">
+                    <span class="btn-label">Create task</span>
+                </button>
+                <p class="form-hint">New tasks always start in <strong>To do</strong>.</p>
+            </form>
+        </aside>
+
+        <!-- ---------- Board (GET /api/v1/tasks) ---------- -->
+        <section class="panel list-panel">
+            <div class="toolbar">
+                <!-- Status filter -> ?status=… -->
+                <div class="segmented" id="status-filter" role="group" aria-label="Filter by status">
+                    <button type="button" class="seg active" data-status="">All</button>
+                    <button type="button" class="seg" data-status="TODO">To do</button>
+                    <button type="button" class="seg" data-status="IN_PROGRESS">In progress</button>
+                    <button type="button" class="seg" data-status="DONE">Done</button>
+                    <button type="button" class="seg" data-status="ARCHIVED">Archived</button>
+                </div>
+
+                <div class="toolbar-right">
+                    <div class="search">
+                        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor"
+                             stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/>
+                            <path d="M20 20l-3.5-3.5"/></svg>
+                        <input id="search" type="search" placeholder="Search…" aria-label="Search tasks">
+                    </div>
+                    <!-- Priority filter -> ?priority=… -->
+                    <select id="priority-filter" class="select-compact" aria-label="Filter by priority">
+                        <option value="">Any priority</option>
+                        <option value="LOW">Low</option>
+                        <option value="MEDIUM">Medium</option>
+                        <option value="HIGH">High</option>
+                        <option value="CRITICAL">Critical</option>
+                    </select>
+                </div>
+            </div>
+
+            <!-- Cards are rendered here by app.js -->
+            <div id="list" class="task-list" aria-live="polite">
+                <div class="skeleton"></div>
+                <div class="skeleton"></div>
+                <div class="skeleton"></div>
+            </div>
+
+            <!-- Pagination -> ?page=…&size=… -->
+            <div class="pager">
+                <button class="btn ghost" id="prev" type="button" disabled>← Previous</button>
+                <span class="pager-info" id="page-info">Loading…</span>
+                <button class="btn ghost" id="next" type="button" disabled>Next →</button>
+            </div>
+        </section>
+    </main>
+
+    <footer class="footer">
+        <span>TaskFlow API <span id="footer-version">1.0.0</span> · in-memory store (data resets on restart)</span>
+        <span class="footer-links">
+            <a href="api/v1/meta" target="_blank" rel="noopener">/api/v1/meta</a>
+            <a href="actuator/health" target="_blank" rel="noopener">/actuator/health</a>
+        </span>
+    </footer>
+</div>
+
+<!-- Transient feedback for successful/failed actions -->
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+<!-- Load order matters: config -> api client -> app -->
+<script src="js/config.js"></script>
+<script src="js/api.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>

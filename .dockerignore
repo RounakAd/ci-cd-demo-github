@@ -1,0 +1,43 @@
+# =============================================================================
+#  .dockerignore
+# =============================================================================
+#  Everything listed here is NOT sent to the Docker daemon as build context.
+#  Smaller context = faster builds, and it prevents accidental leaks.
+#
+#  Critically, this file also stops the container from picking up local build
+#  output (target/) or local credentials (.git/, .env) from your machine.
+# =============================================================================
+
+# Build output - rebuilt inside the image by Maven
+target/
+build/
+out/
+
+# Version control: not needed for the build and often contains secrets in history
+.git/
+.gitignore
+.github/
+
+# IDE and OS noise
+.idea/
+*.iml
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
+
+# Local configuration / secrets - never bake these into an image
+.env
+.env.*
+*.pem
+*.key
+
+# Documentation and CI helper files
+README.md
+docs/
+*.md
+
+# Local tooling caches
+.mvn/wrapper/maven-wrapper.jar
+node_modules/
+**/node_modules/

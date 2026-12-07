@@ -1,0 +1,298 @@
+# =============================================================================
+#  CD - Build, publish and (optionally) deploy Docker images
+# =============================================================================
+#  This is the "CD" half of the pipeline. It runs only when code lands on main
+#  or when a version tag (v1.2.3) is pushed - never on pull requests.
+#
+#  It publishes TWO images from the same commit:
+#     taskflow-api  : the Spring Boot backend (UI bundled, WITH_UI=true)
+#     taskflow-ui   : the nginx frontend (split deployment)
+#
+#  Registries:
+#     GHCR (ghcr.io)         - authenticated with the built-in GITHUB_TOKEN,
+#                              so NO secret has to be configured for it.
+#     Docker Hub (docker.io) - needs two repository secrets:
+#                                DOCKERHUB_USERNAME
+#                                DOCKERHUB_TOKEN     (an access token, not the password)
+#                              If they are missing, that half is skipped
+#                              automatically instead of failing the pipeline.
+#
+#  Deployment (optional, last job):
+#     Needs the variables/secrets SSH_HOST, SSH_USER, SSH_KEY and
+#     ENABLE_DEPLOY=true. Left disabled by default so a fresh fork works
+#     out of the box.
+# =============================================================================
+name: Publish Docker images
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*.*.*']
+  workflow_dispatch: {}
+
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: false   # never cancel a release half way through
+
+permissions:
+  contents: read
+  packages: write             # required to push to GHCR with GITHUB_TOKEN
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_PREFIX: ${{ github.repository }}   # e.g. soumili/taskflow-api -> lower-cased below
+  DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+  DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+
+jobs:
+
+  # ===========================================================================
+  #  JOB 1 - build and push both images
+  # ===========================================================================
+  publish:
+    name: Build and push (${{ matrix.image.name }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    strategy:
+      # Keep going with the UI image even if the API image fails, so you see
+      # both results in one run.
+      fail-fast: false
+      matrix:
+        image:
+          - name: api
+            dockerfile: ./Dockerfile
+            context: .
+            build-args: ''
+          - name: ui
+            dockerfile: ./docker/ui/Dockerfile
+            context: .
+            build-args: ''
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # QEMU lets one runner build images for other CPU architectures
+      # (linux/arm64 for Apple Silicon and ARM servers).
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      # -----------------------------------------------------------------------
+      #  Log in to GHCR. GITHUB_TOKEN is injected by GitHub automatically and
+      #  expires at the end of the job - nothing to rotate or leak.
+      # -----------------------------------------------------------------------
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # -----------------------------------------------------------------------
+      #  Log in to Docker Hub, but only when the secrets exist.
+      #  `env` is used in the if-condition because the `secrets` context is not
+      #  available inside `if:` at step level.
+      # -----------------------------------------------------------------------
+      - name: Log in to Docker Hub
+        if: env.DOCKERHUB_USERNAME != '' && env.DOCKERHUB_TOKEN != ''
+        uses: docker/login-action@v3
+        with:
+          registry: docker.io
+          username: ${{ env.DOCKERHUB_USERNAME }}
+          password: ${{ env.DOCKERHUB_TOKEN }}
+
+      # -----------------------------------------------------------------------
+      #  Compute tags and labels from the git ref:
+      #    push to main   -> :main, :sha-abc1234, :latest
+      #    tag v1.2.3     -> :1.2.3, :1.2, :latest
+      #  metadata-action also generates OCI labels (source, revision, created)
+      #  which is what makes the package page on GHCR useful.
+      # -----------------------------------------------------------------------
+      - name: Extract metadata (tags, labels)
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: |
+            ${{ env.REGISTRY }}/${{ env.IMAGE_PREFIX }}-${{ matrix.image.name }}
+            ${{ env.DOCKERHUB_USERNAME != '' && format('{0}/taskflow-{1}', env.DOCKERHUB_USERNAME, matrix.image.name) || '' }}
+          tags: |
+            type=ref,event=branch
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=sha,prefix=sha-,format=short
+            type=raw,value=latest,enable={{is_default_branch}}
+
+      # -----------------------------------------------------------------------
+      #  Build and push. The GHA cache means the second run reuses the Maven
+      #  dependency layer and takes ~1 minute instead of ~6.
+      # -----------------------------------------------------------------------
+      - name: Build and push ${{ matrix.image.name }}
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.image.context }}
+          file: ${{ matrix.image.dockerfile }}
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: ${{ matrix.image.build-args }}
+          cache-from: type=gha,scope=${{ matrix.image.name }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image.name }}
+          # Attestation/provenance adds build time and is not needed for this
+          # demo. Set it to "mode=max" if your supply chain requires it.
+          provenance: false
+
+      # -----------------------------------------------------------------------
+      #  Publish the digest + tags on the run summary. Copy-paste friendly.
+      # -----------------------------------------------------------------------
+      - name: Write image summary
+        run: |
+          {
+            echo "### ${{ matrix.image.name }} image"
+            echo ""
+            echo "**Tags**"
+            echo '```'
+            echo "${{ steps.meta.outputs.tags }}"
+            echo '```'
+            echo "**Digest:** \`${{ steps.build.outputs.digest }}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # ===========================================================================
+  #  JOB 2 - pull the published image back and smoke test it
+  # ===========================================================================
+  #  Publishing an image that cannot start is worse than not publishing at all.
+  #  This job runs the exact image that was just pushed.
+  # ===========================================================================
+  verify-image:
+    name: Smoke test the published API image
+    runs-on: ubuntu-latest
+    needs: publish
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: read
+
+    steps:
+      - name: Compute the lowercase image reference
+        # GHCR rejects uppercase characters in image names. metadata-action
+        # lowercases automatically when it builds the tags, so this step makes
+        # the pull in the next step match what was actually pushed.
+        run: |
+          REF=$(echo "${REGISTRY}/${IMAGE_PREFIX}-api" | tr '[:upper:]' '[:lower:]')
+          echo "API_IMAGE=$REF" >> "$GITHUB_ENV"
+          echo "Pulling $REF:sha-${GITHUB_SHA::7}"
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Run the image and call the API
+        run: |
+          set -euo pipefail
+
+          # The sha tag is produced by every publish run, so it is the most
+          # reliable tag to verify (branch and semver tags depend on the ref).
+          IMAGE="${API_IMAGE}:sha-${GITHUB_SHA::7}"
+          docker pull "$IMAGE"
+
+          docker run -d --name smoke -p 8080:8080 \
+            -e APP_SEED_DATA=false "$IMAGE"
+
+          for attempt in $(seq 1 60); do
+            if curl -fsS http://localhost:8080/actuator/health | grep -q '"status":"UP"'; then
+              echo "Container healthy after ${attempt}s"
+              break
+            fi
+            if [ "$attempt" -eq 60 ]; then
+              echo "::error::Container did not become healthy"
+              docker logs smoke
+              exit 1
+            fi
+            sleep 1
+          done
+
+          echo "--- meta ---"
+          curl -fsS http://localhost:8080/api/v1/meta
+          echo ""
+          echo "--- create ---"
+          curl -fsS -X POST http://localhost:8080/api/v1/tasks \
+            -H 'Content-Type: application/json' -d '{"title":"post-publish check"}'
+          echo ""
+          echo "--- list ---"
+          curl -fsS 'http://localhost:8080/api/v1/tasks?size=5'
+
+      - name: Container logs
+        if: always()
+        run: docker logs smoke || true
+
+      - name: Clean up
+        if: always()
+        run: docker rm -f smoke || true
+
+  # ===========================================================================
+  #  JOB 3 - optional deployment over SSH
+  # ===========================================================================
+  #  Disabled unless the repository variable ENABLE_DEPLOY is set to "true".
+  #  Required secrets: SSH_HOST, SSH_USER, SSH_KEY
+  #
+  #  The target server only needs Docker and a compose file (or the single
+  #  `docker run` used below) that references the published image.
+  #  See README section 5.9 "Deploying to a server".
+  # ===========================================================================
+  deploy:
+    name: Deploy to server (optional)
+    runs-on: ubuntu-latest
+    needs: [publish, verify-image]
+    if: vars.ENABLE_DEPLOY == 'true'
+    timeout-minutes: 15
+    environment:
+      name: production
+      # Replace with the real URL of your deployment (shown on the run page).
+      url: https://example.com
+
+    steps:
+      - name: Deploy over SSH
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_KEY: ${{ secrets.SSH_KEY }}
+        run: |
+          set -euo pipefail
+
+          # GHCR image names must be lowercase; github.repository may not be.
+          IMAGE=$(echo "${REGISTRY}/${IMAGE_PREFIX}-api:${GITHUB_REF_NAME}" | tr '[:upper:]' '[:lower:]')
+          echo "Deploying $IMAGE"
+
+          mkdir -p ~/.ssh
+          # Write the key with restrictive permissions or ssh refuses to use it.
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          # accept-new: trust the host on first contact, then pin it.
+          ssh-keyscan -H "$SSH_HOST" >> ~/.ssh/known_hosts 2>/dev/null || true
+
+          ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=accept-new "$SSH_USER@$SSH_HOST" <<EOF
+            set -e
+            echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
+            docker pull "$IMAGE"
+            # Restart only the api service with the new image.
+            docker stop taskflow-api || true
+            docker rm taskflow-api || true
+            docker run -d --name taskflow-api --restart unless-stopped -p 8080:8080 "$IMAGE"
+            echo "Deployed $IMAGE"
+          EOF
+
+      - name: Verify the deployment
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+        run: |
+          # Give the container a few seconds, then check health from outside.
+          sleep 10
+          curl -fsS --retry 5 --retry-delay 3 "http://${SSH_HOST}:8080/actuator/health"

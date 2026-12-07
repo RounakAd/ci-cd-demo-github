@@ -1,0 +1,39 @@
+# =============================================================================
+#  TaskFlow - backend only (API container, no UI at all)
+# =============================================================================
+#  Use this when the UI is deployed somewhere else (CDN, nginx, S3 ...) or when
+#  you simply want to run the API on its own.
+#
+#  Usage:
+#    docker compose -f docker-compose.backend.yml up --build
+#    curl http://localhost:8080/api/v1/tasks
+#
+#  The image is built with WITH_UI=false, so the jar has no static/ folder:
+#  GET / returns 404 while every /api/v1/** endpoint works normally. That is
+#  the honest way to prove the two layers are independent.
+# =============================================================================
+
+name: taskflow-api-only
+
+services:
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        WITH_UI: "false"
+    image: taskflow-api:slim
+    container_name: taskflow-api-only
+    ports:
+      - "8080:8080"
+    environment:
+      APP_SEED_DATA: "true"
+      LOG_LEVEL_APP: "INFO"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O - http://127.0.0.1:8080/actuator/health | grep -q '\"status\":\"UP\"'"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 40s
+    restart: unless-stopped

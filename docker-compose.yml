@@ -1,0 +1,81 @@
+# =============================================================================
+#  TaskFlow - full stack (API + UI in two containers)
+# =============================================================================
+#  Usage:
+#    docker compose up --build            # build images and start everything
+#    docker compose up -d                 # same, in the background
+#    docker compose logs -f api           # follow the backend log
+#    docker compose down                  # stop and remove containers
+#    docker compose down -v               # also remove volumes (none here)
+#
+#  What you get:
+#    http://localhost:8081  -> UI served by nginx (proxies /api to the backend)
+#    http://localhost:8080  -> API (and the UI is also available here, because
+#                              the API image bundles it by default)
+#
+#  This is the "split deployment" topology: the frontend and the backend scale,
+#  deploy and fail independently, which is what you want in production.
+# =============================================================================
+
+name: taskflow
+
+services:
+
+  # ---------------------------------------------------------------------------
+  #  Backend: Spring Boot REST API
+  # ---------------------------------------------------------------------------
+  api:
+    build:
+      context: .                 # repository root (needs pom.xml, src/, ui/)
+      dockerfile: Dockerfile
+      args:
+        # true  -> the jar contains the UI as well (http://localhost:8080 works)
+        # false -> pure API image; pair it with the `web` service below
+        WITH_UI: "true"
+    image: taskflow-api:local
+    container_name: taskflow-api
+    ports:
+      # "host:container". Change the left side if 8080 is already taken.
+      - "8080:8080"
+    environment:
+      # Override application.yml values without rebuilding the image.
+      APP_SEED_DATA: "true"          # insert the 4 sample tasks
+      LOG_LEVEL_APP: "INFO"          # set DEBUG for verbose application logs
+      SERVER_PORT: "8080"
+    # The image already defines a HEALTHCHECK; this block only makes it visible
+    # and lets `depends_on` wait for it.
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O - http://127.0.0.1:8080/actuator/health | grep -q '\"status\":\"UP\"'"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 40s
+    restart: unless-stopped
+    networks:
+      - taskflow
+
+  # ---------------------------------------------------------------------------
+  #  Frontend: static UI served by nginx, proxying /api to the api service
+  # ---------------------------------------------------------------------------
+  web:
+    build:
+      context: .
+      dockerfile: docker/ui/Dockerfile
+    image: taskflow-ui:local
+    container_name: taskflow-web
+    ports:
+      - "8081:80"
+    depends_on:
+      api:
+        # Start only after the backend reports healthy, otherwise the first
+        # page load would show "Cannot reach the API".
+        condition: service_healthy
+    restart: unless-stopped
+    networks:
+      - taskflow
+
+# A dedicated bridge network gives the containers DNS names ("api", "web")
+# and isolates them from unrelated containers on the host.
+networks:
+  taskflow:
+    driver: bridge

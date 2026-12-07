@@ -1,0 +1,66 @@
+# =============================================================================
+#  Dependabot - automated dependency updates
+# =============================================================================
+#  Dependabot opens a pull request when a dependency has a newer version.
+#  Each PR runs the full ci.yml pipeline, so a bad upgrade is caught before
+#  it can reach main. This is the "keep the pipeline green forever" piece that
+#  most tutorials forget.
+#
+#  Grouped updates keep the PR count low: Spring, test libraries and plugins
+#  arrive as three PRs instead of twenty.
+# =============================================================================
+version: 2
+
+updates:
+  # ---- Maven dependencies and plugins (pom.xml) ----
+  - package-ecosystem: maven
+    directory: "/"
+    schedule:
+      interval: weekly
+      day: monday
+      time: "04:00"
+    open-pull-requests-limit: 5
+    labels:
+      - dependencies
+      - java
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      spring:
+        patterns:
+          - "org.springframework*"
+      testing:
+        patterns:
+          - "org.junit*"
+          - "org.mockito*"
+          - "org.assertj*"
+      build-plugins:
+        patterns:
+          - "org.apache.maven.plugins*"
+          - "org.jacoco*"
+
+  # ---- GitHub Actions used by the workflows ----
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+      day: monday
+      time: "04:30"
+    labels:
+      - dependencies
+      - ci
+    commit-message:
+      prefix: "chore(ci)"
+
+  # ---- Base images in the Dockerfiles ----
+  - package-ecosystem: docker
+    directory: "/"
+    schedule:
+      interval: weekly
+      day: monday
+      time: "05:00"
+    labels:
+      - dependencies
+      - docker
+    commit-message:
+      prefix: "chore(docker)"
