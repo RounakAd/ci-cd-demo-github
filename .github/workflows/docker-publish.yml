@@ -161,19 +161,68 @@ jobs:
           if [ "$user" != "$DOCKER_USERNAME" ] || [ "$pass" != "$DOCKER_PASSWORD" ]; then
             echo "::warning::The Docker Hub secrets contained whitespace or quotes; the trimmed values are used. Re-save them to silence this."
           fi
+          if [ -z "$user" ] || [ -z "$pass" ]; then
+            echo "::error::DOCKER_USERNAME or DOCKER_PASSWORD is empty after trimming. Re-save that secret with the plain value; a secret made of whitespace cannot be used."
+            exit 1
+          fi
           echo "user=$user" >> "$GITHUB_OUTPUT"
           echo "pass=$pass" >> "$GITHUB_OUTPUT"
 
       # -----------------------------------------------------------------------
-      #  Log in to Docker Hub, but only when BOTH secrets exist.
+      #  Ask Docker Hub about the credentials directly, before `docker login`
+      #  does. The daemon reports every failure as the same opaque sentence
+      #  ("malformed HTTP Authorization header", "incorrect username or
+      #  password"), while auth.docker.io answers with a status code that names
+      #  the cause:
+      #     200 - credentials are valid; a later failure is environmental
+      #     401 - the username/token pair is wrong, expired or revoked
+      #     400 - the header Docker builds could not be parsed, i.e. the stored
+      #           value still contains bytes that are not part of a token
+      #  Nothing secret is printed: only lengths, the token's public prefix and
+      #  Docker Hub's own JSON error.
+      # -----------------------------------------------------------------------
+      - name: Check the Docker Hub credentials directly
+        if: env.DOCKER_USERNAME != '' && env.DOCKER_PASSWORD != ''
+        env:
+          DH_USER: ${{ steps.dhcreds.outputs.user }}
+          DH_PASS: ${{ steps.dhcreds.outputs.pass }}
+        run: |
+          set -uo pipefail
+          echo "username: ${#DH_USER} characters"
+          echo "token:    ${#DH_PASS} characters"
+          case "$DH_PASS" in
+            dckr_pat_*) echo "token starts with dckr_pat_ (personal access token)" ;;
+            dckr_oat_*) echo "token starts with dckr_oat_ (organization access token)" ;;
+            *) echo "::warning::The token does not start with dckr_pat_ or dckr_oat_. If it is your account password, replace it with an access token." ;;
+          esac
+          if printf '%s' "$DH_USER$DH_PASS" | LC_ALL=C grep -q '[^ -~]'; then
+            echo "::error::A credential contains a non-ASCII character (smart quote, non-breaking space, zero-width space). Retype both secrets in the GitHub UI instead of pasting them."
+            exit 1
+          fi
+          code=$(curl -s -o /tmp/hub-auth.json -w '%{http_code}' \
+            --user "$DH_USER:$DH_PASS" \
+            "https://auth.docker.io/token?service=registry.docker.io&scope=repository:${DH_USER}/taskflow-api:pull,push")
+          echo "auth.docker.io answered HTTP $code"
+          if [ "$code" = "200" ]; then
+            echo "Docker Hub accepts the username/token pair."
+            exit 0
+          fi
+          echo "Docker Hub said: $(cat /tmp/hub-auth.json 2>/dev/null)"
+          if [ "$code" = "401" ]; then
+            echo "::error::Docker Hub rejected the pair (401). The token is expired, revoked, or does not belong to '$DH_USER'. Create a new access token with repository permission Read & Write."
+          elif [ "$code" = "400" ]; then
+            echo "::error::Docker Hub could not parse the credentials (400). Retype both secrets by hand, then re-run."
+          else
+            echo "::error::Unexpected HTTP $code from auth.docker.io; see the response above."
+          fi
+          exit 1
+
+      # -----------------------------------------------------------------------
+      #  Log in to Docker Hub, only after the check above proved the pair works.
       #
       #  `password` is the access token. docker/login-action runs
       #  `docker login --password-stdin`, so the token never appears in the
       #  command line, in `docker history` or in a process listing.
-      #
-      #  The condition uses `env` because the `secrets` context is not available
-      #  inside `if:` at step level. Both halves are checked: a username without
-      #  a token would otherwise produce an anonymous push and a 401.
       # -----------------------------------------------------------------------
       - name: Log in to Docker Hub
         if: env.DOCKER_USERNAME != '' && env.DOCKER_PASSWORD != ''
