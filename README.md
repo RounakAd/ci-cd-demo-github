@@ -74,12 +74,13 @@ If you are in a hurry:
   - [5.3 The UI image and the reverse proxy](#53-the-ui-image-and-the-reverse-proxy)
   - [5.4 Build and run the images locally](#54-build-and-run-the-images-locally)
   - [5.5 Registries: GHCR and Docker Hub](#55-registries-ghcr-and-docker-hub)
-  - [5.6 Docker Hub account and the two secrets](#56-docker-hub-account-and-the-two-secrets)
-  - [5.7 Walkthrough of `docker-publish.yml`](#57-walkthrough-of-docker-publishyml)
-  - [5.8 Pull and run the published image](#58-pull-and-run-the-published-image)
-  - [5.9 Deploying to a server](#59-deploying-to-a-server)
-  - [5.10 Image size and build time](#510-image-size-and-build-time)
-  - [5.11 Docker Hub: rotating and troubleshooting the secrets](#511-docker-hub-rotating-and-troubleshooting-the-secrets)
+  - [5.6 Docker Hub account and access token](#56-docker-hub-account-and-access-token)
+  - [5.7 Add the two secrets to GitHub, click by click](#57-add-the-two-secrets-to-github-click-by-click)
+  - [5.8 Walkthrough of `docker-publish.yml`](#58-walkthrough-of-docker-publishyml)
+  - [5.9 Pull and run the published image](#59-pull-and-run-the-published-image)
+  - [5.10 Deploying to a server](#510-deploying-to-a-server)
+  - [5.11 Image size and build time](#511-image-size-and-build-time)
+  - [5.12 Docker Hub: rotating and troubleshooting the secrets](#512-docker-hub-rotating-and-troubleshooting-the-secrets)
 - **[6. Extending the project](#6-extending-the-project)**
   - [6.1 Add a new endpoint](#61-add-a-new-endpoint)
   - [6.2 Swap the in-memory store for a real database](#62-swap-the-in-memory-store-for-a-real-database)
@@ -1055,7 +1056,7 @@ docker images | grep taskflow
 
 This project pushes to **both**, and the Docker Hub half is optional: if the secrets are missing, that login step is skipped and the GHCR push still succeeds. That means a fresh fork of this repository works immediately without configuring anything.
 
-### 5.6 Docker Hub account and the two secrets
+### 5.6 Docker Hub account and access token
 
 This is the part of the pipeline people most often get wrong, so it is written as a checklist. The publish workflow reads exactly **two** repository secrets:
 
@@ -1090,42 +1091,19 @@ Keep it lowercase. Docker image names may not contain uppercase letters, and a m
 
 #### Step 2 — create the access token
 
-1. <https://hub.docker.com> → avatar → **Account settings**.
-2. **Security** → **Personal access tokens** → **Generate new token**.
-3. Description: `github-actions-taskflow`. That is what you will recognise in the token list later.
-4. Permissions: **Read & Write**. Read alone can pull but not push.
-5. **Generate**, then copy the token (`dckr_pat_...`) immediately. Docker Hub shows it once; if you lose it, delete it and create another.
+1. Sign in at <https://hub.docker.com>, then open <https://app.docker.com/settings/personal-access-tokens> — or navigate: avatar (top right) → **Account settings** → **Personal access tokens**. Older screenshots show this under *Account settings → Security*; it is the same page.
+2. Select **Generate new token**.
+3. **Description**: `github-actions-taskflow`. That is what you will recognise in the token list later.
+4. **Expiration date**: *None* is fine for a demo; 90 days is the better habit. An expired token makes the pipeline fail with `unauthorized`, so put the date in your calendar.
+5. **Access permissions** → repository permission **Read & Write** (labelled *Repo Read & Write* in the newest UI). Read-only can pull but not push; Delete is more than this pipeline needs.
+6. Select **Generate**, then copy the token (`dckr_pat_...`) immediately. It is displayed once and cannot be retrieved later — if you lose it, delete the token and create another.
 
-#### Step 3 — add the two repository secrets
+Two prerequisites that block the button or the push:
 
-In GitHub: repository → **Settings** → **Secrets and variables** → **Actions** → **New repository secret**.
+- Your Docker Hub email must be **verified**; an unverified account cannot create a token.
+- The account must own the namespace you push to: `<DOCKER_USERNAME>/taskflow-api` is created under *your* account on the first push.
 
-| Name | Value |
-| --- | --- |
-| `DOCKER_USERNAME` | your Docker Hub username |
-| `DOCKER_PASSWORD` | the `dckr_pat_...` token from step 2 |
-
-Or from a terminal with the [GitHub CLI](https://cli.github.com):
-
-```bash
-gh secret set DOCKER_USERNAME --body "your-dockerhub-username"
-gh secret set DOCKER_PASSWORD --body "dckr_pat_xxxxxxxxxxxxxxxxxxxxx"
-gh secret list                  # names only - values are never displayed
-```
-
-To keep the token out of your shell history, read it from a file instead:
-
-```bash
-gh secret set DOCKER_PASSWORD < ~/dockerhub-token.txt
-```
-
-Three details cause most "but I added the secret" bugs:
-
-1. **Secrets are not variables.** A *variable* with the same name is plain text and is not read by `${{ secrets.* }}`. Use the **Secrets** tab.
-2. **Environment secrets are not repository secrets.** A secret stored on an environment (for example `production`) is only available to a job that declares `environment: production`. The publish jobs do not, so put these two at repository level.
-3. **Names are case-sensitive.** `docker_username` is not `DOCKER_USERNAME`.
-
-#### Step 4 — prove the credentials before trusting CI
+#### Step 3 — prove the credentials locally
 
 Run the same two commands the workflow runs, on your own machine. If this push works, the pipeline will work.
 
@@ -1150,7 +1128,60 @@ The first push creates the repository automatically on a personal account. Refre
 docker rmi <your-dockerhub-username>/taskflow-api:local
 ```
 
-#### Step 5 — let the pipeline push
+Now hand that pair to the workflow: [5.7 Add the two secrets to GitHub](#57-add-the-two-secrets-to-github-click-by-click).
+
+### 5.7 Add the two secrets to GitHub, click by click
+
+A secret is an encrypted value that lives in the repository settings and is injected into a workflow at run time. The publish workflow reads exactly two of them:
+
+| Secret | Value you paste | Where the workflow uses it |
+| --- | --- | --- |
+| `DOCKER_USERNAME` | your Docker Hub username, lowercase | `docker login --username`, and the image namespace `docker.io/<username>/taskflow-api` |
+| `DOCKER_PASSWORD` | the `dckr_pat_...` access token created in [5.6](#56-docker-hub-account-and-access-token) | `docker login --password-stdin` |
+
+#### Before you start
+
+- You need **admin** rights on the repository — the person who created it has them. Without admin the **Settings** tab is not shown at all, and nobody can add the secret on your behalf.
+- Keep the username and the token from the two steps above at hand. The token is shown by Docker Hub exactly once.
+- Add the secrets to **this repository**, not to your account and not to a fork.
+
+#### The click-by-click version
+
+1. Open the repository in a browser: `https://github.com/<owner>/<repo>`. Check the URL — you must be on the repository page, not on your personal dashboard.
+2. Click **Settings** in the repository's top navigation bar. (Not the gear icon in your account menu, which opens account settings.)
+3. In the left sidebar, scroll down to **Secrets and variables** and click **Actions**.
+   The page has two tabs side by side: **Secrets** and **Variables**. You want **Secrets**.
+4. Click the green **New repository secret** button in the top right.
+   If the button instead reads *New repository variable*, you are on the **Variables** tab. A variable is stored as plain text and `${{ secrets.* }}` never reads it — this is the most common "but I added the secret" mistake.
+5. In **Name** type `DOCKER_USERNAME`, uppercase, exactly as written. Names are case-sensitive.
+6. In **Secret** paste your Docker Hub username. No quotes, no leading or trailing space, no newline.
+7. Click **Add secret**. The page returns to the list.
+8. Repeat steps 4–7 once more with **Name** `DOCKER_PASSWORD` and **Secret** set to the `dckr_pat_...` token.
+
+The list then shows both names with an "Updated just now" note. That is all the confirmation GitHub gives: **once saved, a secret's value can never be displayed again** — only replaced or deleted. If you pasted the wrong thing, click the name, choose **Update**, and paste it again.
+
+Nothing else has to be switched on. Repository secrets are available to every job of every workflow in the repository, and their values are masked as `***` in the logs.
+
+#### Check from the terminal instead (optional)
+
+The [GitHub CLI](https://cli.github.com) does the same thing and prints names only:
+
+```bash
+gh secret set DOCKER_USERNAME --body "your-dockerhub-username"
+gh secret set DOCKER_PASSWORD --body "dckr_pat_xxxxxxxxxxxxxxxxxxxxx"
+gh secret list                  # names and timestamps - never the values
+```
+
+`gh` targets the repository of the current directory; from elsewhere add `--repo <owner>/<repo>`.
+
+`--body` leaves the token in your shell history and in `ps` output. Both are avoidable by reading it from a file, or by letting `gh` prompt for it:
+
+```bash
+gh secret set DOCKER_PASSWORD < ~/dockerhub-token.txt   # the file must not end with a newline
+gh secret set DOCKER_PASSWORD                            # prompts; input is hidden
+```
+
+#### Trigger a run and read the logs
 
 Publishing runs when code lands on `main` or when you push a version tag:
 
@@ -1158,7 +1189,7 @@ Publishing runs when code lands on `main` or when you push a version tag:
 git tag v1.0.0 && git push origin v1.0.0     # :1.0.0, :1.0, :latest
 ```
 
-You can also start it by hand: **Actions** → **Publish Docker images** → **Run workflow**. Watch for these lines in the `publish` job:
+You can also start it by hand: **Actions** → **Publish Docker images** → **Run workflow**. The `publish` job prints these lines when the secrets were found:
 
 ```text
 Docker Hub publishing enabled for user 'your-dockerhub-username'.
@@ -1166,18 +1197,32 @@ Log in to Docker Hub                      (the step must not say "skipped")
 docker.io/your-dockerhub-username/taskflow-api:latest
 ```
 
-If the "Log in to Docker Hub" step says *skipped*, the workflow did not see both secrets — see [5.11](#511-docker-hub-rotating-and-troubleshooting-the-secrets).
+The `verify-image` job then asks Docker Hub for the manifest of the exact sha tag (`docker buildx imagetools inspect`), which turns "the push step was green" into "the registry really serves this image".
 
-Both images are pushed with the same tags to both registries:
+Both images reach both registries with the same tags:
 
 | Git event | Tags | Docker Hub example |
 | --- | --- | --- |
 | push to `main` | `main`, `sha-abc1234`, `latest` | `docker.io/<user>/taskflow-api:latest` |
 | tag `v1.2.3` | `1.2.3`, `1.2`, `latest` | `docker.io/<user>/taskflow-api:1.2.3` |
 
-Before the run is considered successful, the `verify-image` job also asks Docker Hub for the manifest of the exact sha tag (`docker buildx imagetools inspect`). That turns "the push step was green" into "the registry really serves this image".
+If the login step says **skipped**, the workflow saw an empty value — see [5.12](#512-docker-hub-rotating-and-troubleshooting-the-secrets).
 
-### 5.7 Walkthrough of `docker-publish.yml`
+#### Four reasons a secret "does not work"
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| Login skipped, `gh secret list` shows the secret | You created a **variable**, or stored it on an **environment** | Recreate it on the **Secrets** tab at repository level |
+| Login skipped although the secret is listed | You are on a fork or a copy: secrets are per repository and are never duplicated with it | Add them again in the repository that actually runs the workflow |
+| `unauthorized: incorrect username or password` | The token was pasted with a trailing newline or space, or it was revoked | Update the secret; create a new token if needed |
+| `denied: requested access to the resource is denied` | Token scope is Read-only, or `DOCKER_USERNAME` is not the account that owns the token | Recreate the token with **Read & Write**; fix the username |
+
+Two more things worth knowing:
+
+- **Pull requests from forks never receive secrets.** GitHub withholds them, so a login step cannot run there. This project's publish workflow runs only on `main` and on tags, which sidesteps the issue.
+- **Environment secrets need a matching `environment:` in the job.** The `deploy` job declares `environment: production`, so `SSH_HOST`, `SSH_USER` and `SSH_KEY` may live at repository level or on that environment. The two Docker Hub secrets must be at repository level, because the `publish` job declares no environment. `ENABLE_DEPLOY`, which switches deployment on, is a **variable**, not a secret: it is a boolean flag visible in logs, and there is nothing to hide.
+
+### 5.8 Walkthrough of `docker-publish.yml`
 
 Open [`.github/workflows/docker-publish.yml`](.github/workflows/docker-publish.yml). Three jobs.
 
@@ -1248,7 +1293,7 @@ with:
 
 **Job `deploy`.** Disabled unless you opt in with a repository **variable** (not a secret) named `ENABLE_DEPLOY=true`. It needs `SSH_HOST`, `SSH_USER` and `SSH_KEY` secrets. If you do not have a server, ignore it; the pipeline is complete without it.
 
-### 5.8 Pull and run the published image
+### 5.9 Pull and run the published image
 
 After the first successful run on `main`:
 
@@ -1272,7 +1317,7 @@ docker run --rm -p 8081:80 --add-host api:host-gateway <dockerhub-user>/taskflow
 
 > If `docker pull` from GHCR returns `denied`, the package is private. Either log in, or make it public: **Packages** → your package → **Package settings** → **Change visibility**.
 
-### 5.9 Deploying to a server
+### 5.10 Deploying to a server
 
 On the target machine, a minimal `docker-compose.yml` is enough:
 
@@ -1292,7 +1337,7 @@ docker compose pull && docker compose up -d
 
 Then set `ENABLE_DEPLOY=true` as a repository variable and the third job does exactly that over SSH after every successful publish. Rolling back is `image: ...:1.2.2` plus `docker compose up -d` — one of the practical advantages of versioned image tags.
 
-### 5.10 Image size and build time
+### 5.11 Image size and build time
 
 | Image | Approximate size | Notes |
 | --- | --- | --- |
@@ -1302,13 +1347,13 @@ Then set `ENABLE_DEPLOY=true` as a repository variable and the third job does ex
 
 If you need smaller: use `jlink` for a trimmed JRE, or build a native image with GraalVM (a much bigger change — and worth its own project).
 
-### 5.11 Docker Hub: rotating and troubleshooting the secrets
+### 5.12 Docker Hub: rotating and troubleshooting the secrets
 
 Publishing to Docker Hub involves four moving parts — the account, the token, the secret names and the image namespace — and each one has its own error message.
 
 | Symptom in the log | Cause | Fix |
 | --- | --- | --- |
-| `unauthorized: incorrect username or password` | `DOCKER_PASSWORD` holds your account password (common when 2FA is on), or the token was deleted or expired | Create a new access token and update the secret ([5.6](#56-docker-hub-account-and-the-two-secrets)) |
+| `unauthorized: incorrect username or password` | `DOCKER_PASSWORD` holds your account password (common when 2FA is on), or the token was deleted or expired | Create a new access token and update the secret ([5.6](#56-docker-hub-account-and-access-token)) |
 | `denied: requested access to the resource is denied` | The token has **Read** only, or `DOCKER_USERNAME` is not the account that owns the namespace | Regenerate the token with Read & Write; compare the secret with your profile name |
 | `invalid reference format` | The username contains uppercase letters or spaces | Use the lowercase account name |
 | The login step reports **skipped** | One or both secrets are missing, stored as a *variable*, or stored on an environment | Move them to **Secrets** at repository level, spelled exactly `DOCKER_USERNAME` and `DOCKER_PASSWORD` |
@@ -1405,8 +1450,8 @@ Copy `ci.yml`, change `name` and the triggers, and keep the same structure. Two 
 | --- | --- | --- |
 | `host not found in upstream "api"` | nginx started without an `api` host | Use compose, or `--add-host api:host-gateway` |
 | Container is `unhealthy` | The app is still booting, or `/actuator/health` is not exposed | `docker logs <name>`; wait for `start-period` |
-| `unauthorized: incorrect username or password` on push | `DOCKER_PASSWORD` holds the account password, not an access token | Create a token and update the secret — [5.6](#56-docker-hub-account-and-the-two-secrets) |
-| `denied: requested access to the resource is denied` on push | Not logged in, wrong token scope, or the username is not yours | Recreate the token with Read & Write; check `DOCKER_USERNAME` — [5.11](#511-docker-hub-rotating-and-troubleshooting-the-secrets) |
+| `unauthorized: incorrect username or password` on push | `DOCKER_PASSWORD` holds the account password, not an access token | Create a token and update the secret — [5.6](#56-docker-hub-account-and-access-token) |
+| `denied: requested access to the resource is denied` on push | Not logged in, wrong token scope, or the username is not yours | Recreate the token with Read & Write; check `DOCKER_USERNAME` — [5.12](#512-docker-hub-rotating-and-troubleshooting-the-secrets) |
 | Docker Hub login step reports **skipped** | Secret missing, misspelled, or stored as a variable/environment secret | Check **Settings → Secrets and variables → Actions** |
 | `exec format error` | Image built for another CPU architecture | Build with `platforms: linux/amd64,linux/arm64` |
 | Rebuild takes 6 minutes every time | `pom.xml` changed, or the cache was lost | Confirm the dependency layer is cached; on CI check `cache-from` |

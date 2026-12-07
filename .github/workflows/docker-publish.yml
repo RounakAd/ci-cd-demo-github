@@ -323,7 +323,7 @@ jobs:
   #
   #  The target server only needs Docker and a compose file (or the single
   #  `docker run` used below) that references the published image.
-  #  See README section 5.9 "Deploying to a server".
+  #  See README section 5.10 "Deploying to a server".
   # ===========================================================================
   deploy:
     name: Deploy to server (optional)
